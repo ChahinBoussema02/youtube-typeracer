@@ -19,7 +19,8 @@ import { pushHistory } from '../lib/history';
 import { DEFAULT_PREFS, PREFS_KEY, sanitizePrefs } from '../lib/prefs';
 import { formatDuration, formatRelative } from '../lib/format';
 import { buildProgress, clearProgress, getProgress, restoreResults, resumeIndex, saveProgress, type SavedProgress } from '../lib/progress';
-import { formatRunSummary, summaryFilename } from '../lib/runSummary';
+import { formatRunSummary, summaryFilename, type RunSummaryInput } from '../lib/runSummary';
+import { buildCardData, cardFilename } from '../lib/statsCard';
 import { summarize } from '../lib/stats';
 import { BREAK_THRESHOLD, EMPTY_STREAK, applySentence, applySkip, type Milestone, type StreakState } from '../lib/streaks';
 import { applyAccent } from '../lib/theme';
@@ -27,6 +28,7 @@ import { hasLatinAccents, prepareTarget } from '../lib/typing';
 import { analyzeBigrams, bigramDrillSentences, stumbleChips } from '../lib/bigrams';
 import { blankMask } from '../lib/blanks';
 import { groupPassages } from '../lib/passages';
+import { challengeLabels, challengeUrl, parseChallenge, parseStartSeconds, pickChallenge, withoutChallenge, type ChallengeSettings } from '../lib/challengeLink';
 import { sprintError, sprintSentence, sprintSummary, startSprint, type SprintState } from '../lib/sprint';
 import { cleanWordFlags, collectTrickyWords, drillSentences } from '../lib/words';
 import type { AppPrefs, CaptionTrack, PracticeSettings, Segment, SegmentResult, TranscriptResponse } from '../types';
@@ -70,8 +72,44 @@ export function PracticePage() {
   const { videoId = '' } = useParams();
   const [search, setSearch] = useSearchParams();
   const navigate = useNavigate();
-  const startAt = Number(search.get('t') ?? 0) || 0;
-  const [settings, updateSettings] = useLocalStorage<PracticeSettings>('ytr:settings', DEFAULT_SETTINGS);
+  const startAt = parseStartSeconds(search.get('t'));
+  const [storedSettings, updateStored] = useLocalStorage<PracticeSettings>('ytr:settings', DEFAULT_SETTINGS);
+
+  // ── challenge preset from a shared link ─────────────────────────────────
+  // Layered on top of your saved settings for this page only; your defaults change only if you
+  // choose "keep as my settings". Read synchronously so the first render already uses it.
+  const urlChallenge = useMemo(() => parseChallenge(videoId, search), [videoId, search]);
+  const urlChallengeKey = urlChallenge ? JSON.stringify(urlChallenge.settings) : '';
+  const [overrides, setOverrides] = useState<Partial<ChallengeSettings> | null>(() => urlChallenge?.settings ?? null);
+  /** A shared challenge is in force (the banner shows). */
+  const [challengeOn, setChallengeOn] = useState(() => Boolean(urlChallenge));
+  const challengeKeyRef = useRef(urlChallengeKey);
+  useEffect(() => {
+    if (challengeKeyRef.current === urlChallengeKey) return;
+    challengeKeyRef.current = urlChallengeKey;
+    if (!urlChallenge) return; // the params were cleared — the clear handler already reset state
+    setOverrides(urlChallenge.settings);
+    setChallengeOn(true);
+  }, [urlChallengeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const overridesRef = useRef(overrides);
+  overridesRef.current = overrides;
+  const settings = useMemo<PracticeSettings>(() => (overrides ? { ...storedSettings, ...overrides } : storedSettings), [storedSettings, overrides]);
+  /** Changes to a setting the challenge controls stay in the challenge; the rest are saved as usual. */
+  const updateSettings = useCallback(
+    (patch: Partial<PracticeSettings>) => {
+      const o = overridesRef.current;
+      if (!o) return updateStored(patch);
+      const own: Partial<PracticeSettings> = {};
+      const ch: Partial<ChallengeSettings> = {};
+      for (const [k, v] of Object.entries(patch)) {
+        if (k in o) (ch as Record<string, unknown>)[k] = v;
+        else (own as Record<string, unknown>)[k] = v;
+      }
+      if (Object.keys(ch).length) setOverrides((prev) => (prev ? { ...prev, ...ch } : prev));
+      if (Object.keys(own).length) updateStored(own);
+    },
+    [updateStored],
+  );
   const [storedPrefs, updatePrefs] = useLocalStorage<AppPrefs>(PREFS_KEY, DEFAULT_PREFS);
   const prefs = useMemo(() => sanitizePrefs(storedPrefs), [storedPrefs]);
   useEffect(() => applyAccent(prefs.accent), [prefs.accent]);
@@ -184,6 +222,8 @@ export function PracticePage() {
 
   // Where in the video we are, so switching language resumes at the same moment (seeded by ?t=).
   const anchorRef = useRef(startAt);
+  const challengeOnRef = useRef(challengeOn);
+  challengeOnRef.current = challengeOn;
   /** The transcript the current session was started from. */
   const sessionDataRef = useRef<typeof data>(null);
   useEffect(() => {
@@ -213,7 +253,8 @@ export function PracticePage() {
     setJustCompleted(false);
     setRunId((n) => n + 1);
     // An explicit ?t= link or a language switch means "start here", not "resume".
-    const saved = !isLanguageSwitch && startAt === 0 && data.kind !== 'custom' ? getProgress(data.videoId, data.lang) : null;
+    // A shared challenge link is a fresh attempt, like a ?t= link — it doesn't resume your own run.
+    const saved = !isLanguageSwitch && startAt === 0 && !challengeOnRef.current && data.kind !== 'custom' ? getProgress(data.videoId, data.lang) : null;
     setResumed(saved);
     if (saved) {
       setStreakBoth(saved.streak);
@@ -545,6 +586,52 @@ export function PracticePage() {
     restart();
   }, [data, videoId, restart]);
 
+  // ── challenge banner & share ────────────────────────────────────────────
+  const dropChallengeParams = useCallback(() => {
+    challengeKeyRef.current = '';
+    setSearch((prev) => withoutChallenge(prev), { replace: true });
+  }, [setSearch]);
+
+  /** Back to your own settings. Mid-run the pace stays (regrouping would scramble the sentences). */
+  const clearChallenge = useCallback(() => {
+    const o = overridesRef.current;
+    const typed = Object.keys(results).length > 0;
+    setOverrides(typed && o?.passage && o.passage !== (storedSettings.passage ?? 'sentence') ? { passage: o.passage } : null);
+    setChallengeOn(false);
+    dropChallengeParams();
+  }, [results, storedSettings.passage, dropChallengeParams]);
+
+  /** Adopt the challenge as your saved defaults. */
+  const keepChallenge = useCallback(() => {
+    const o = overridesRef.current;
+    if (o) updateStored(o);
+    setOverrides(null);
+    setChallengeOn(false);
+    dropChallengeParams();
+  }, [updateStored, dropChallengeParams]);
+
+  const [share, setShare] = useState<{ state: 'idle' | 'copied' | 'manual'; url: string }>({ state: 'idle', url: '' });
+  const shareTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(shareTimer.current), []);
+  const shareChallenge = useCallback(async () => {
+    const url = challengeUrl(window.location.origin, {
+      videoId,
+      start: startAt || undefined,
+      lang: data && data.kind !== 'custom' ? data.lang : urlLang,
+      settings: pickChallenge(settings),
+    });
+    if (!url) return;
+    window.clearTimeout(shareTimer.current);
+    try {
+      await navigator.clipboard.writeText(url);
+      setShare({ state: 'copied', url });
+      shareTimer.current = window.setTimeout(() => setShare((s) => (s.state === 'copied' ? { state: 'idle', url: '' } : s)), 2200);
+    } catch {
+      // Clipboard blocked (permissions, insecure origin): show the link to copy by hand.
+      setShare({ state: 'manual', url });
+    }
+  }, [videoId, startAt, data, urlLang, settings]);
+
   // Save progress after every finished or skipped sentence, so leaving at any point loses at most
   // the sentence in progress. Drills never touch it.
   useEffect(() => {
@@ -659,11 +746,11 @@ export function PracticePage() {
   const position = drill ? Math.max(0, drill.indexOf(activeIndex)) : activeIndex;
   const total = drill ? drill.length : segments.length;
 
-  const summaryText = useMemo(() => {
-    if (!showModal) return '';
+  const runInput = useMemo<RunSummaryInput | null>(() => {
+    if (!showModal) return null;
     const typed = resultList.filter((r) => !r.skipped);
     const best = typed.reduce<SegmentResult | null>((a, r) => (!a || r.wpm > a.wpm ? r : a), null);
-    return formatRunSummary({
+    return {
       title,
       author: data?.meta?.author,
       videoId,
@@ -678,8 +765,22 @@ export function PracticePage() {
       stumbles: stumbleChips(bigrams, 5).map((c) => c.bigram),
       drill: Boolean(drill),
       date: new Date(),
-    });
+    };
   }, [showModal, resultList, title, data, videoId, session, streak, personalBest, trickyWords, bigrams, drill]);
+  const summaryText = useMemo(() => (runInput ? formatRunSummary(runInput) : ''), [runInput]);
+  const card = useMemo(
+    () =>
+      runInput
+        ? buildCardData({
+            ...runInput,
+            lang: isCustom ? undefined : runInput.lang,
+            tags: challengeLabels(pickChallenge(settings)),
+            trickyWords: runInput.trickyWords,
+            stumbles: runInput.stumbles ?? [],
+          })
+        : null,
+    [runInput, isCustom, settings],
+  );
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-16 sm:px-6">
@@ -691,6 +792,17 @@ export function PracticePage() {
           {loading && !data ? 'Loading transcript…' : title}
           {data?.meta?.author && <span className="text-sub"> · {data.meta.author}</span>}
         </h1>
+        <button
+          type="button"
+          onClick={() => void shareChallenge()}
+          className={`shrink-0 text-xs transition-colors ${share.state === 'copied' ? 'text-correct' : 'text-sub hover:text-text'}`}
+          title="Copy a link to this video with your current mode, pace and challenges"
+          aria-label={share.state === 'copied' ? 'Challenge link copied' : 'Share challenge link'}
+          aria-live="polite"
+        >
+          {share.state === 'copied' ? '✓ copied' : 'share'}
+          <span className="hidden sm:inline">{share.state === 'copied' ? '' : ' challenge'}</span>
+        </button>
         {isCustom ? (
           <span className="flex shrink-0 items-center gap-2 text-xs">
             <span className="rounded-md bg-surface-2 px-2 py-1 text-sub-alt" title={data?.timing === 'estimated' ? 'Plain text — pauses are estimated' : undefined}>
@@ -730,8 +842,42 @@ export function PracticePage() {
         </div>
       </div>
 
+      {share.state === 'manual' && (
+        <div className="mb-4 flex animate-fade-in flex-wrap items-center gap-2 rounded-lg border border-line bg-surface p-3 text-xs" role="dialog" aria-label="Copy challenge link">
+          <span className="text-sub-alt">Couldn't reach the clipboard — copy the link:</span>
+          <input
+            readOnly
+            value={share.url}
+            onFocus={(e) => e.currentTarget.select()}
+            autoFocus
+            className="min-w-0 flex-1 rounded-md border border-line bg-bg/60 px-2 py-1 font-mono text-text focus:border-[color:var(--color-accent)] focus:outline-none"
+            aria-label="Challenge link"
+          />
+          <button type="button" onClick={() => setShare({ state: 'idle', url: '' })} className="text-sub hover:text-text">
+            close
+          </button>
+        </div>
+      )}
+
       {/* Bottom: typing workspace */}
       <section className="mt-5 rounded-2xl border border-line bg-surface/60 p-5 sm:p-7">
+        {challengeOn && overrides && (
+          <div
+            role="status"
+            className="mb-4 flex animate-fade-in flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-[color:var(--color-accent)]/40 bg-accent/5 px-3 py-2 font-mono text-xs"
+          >
+            <span className="text-accent">🎯 challenge preset</span>
+            <span className="min-w-0 text-sub-alt">{challengeLabels(overrides).join(' · ')}</span>
+            <span className="ml-auto flex gap-3">
+              <button type="button" onClick={keepChallenge} className="text-sub hover:text-text" title="Save these as your own default settings">
+                keep as my settings
+              </button>
+              <button type="button" onClick={clearChallenge} className="text-sub hover:text-text" title="Go back to your own settings">
+                clear
+              </button>
+            </span>
+          </div>
+        )}
         {error || (pasteOpen && !isCustom) ? (
           <div className="py-4">
             <CaptionPaste
@@ -930,6 +1076,9 @@ export function PracticePage() {
           onDrill={drillList.length ? () => startDrill(drillList) : undefined}
           summaryText={summaryText}
           summaryFilename={summaryFilename(title, new Date())}
+          card={card ?? buildCardData({ title, tags: [], summary: session, bestStreak: 0, bestWordStreak: 0, speedRuns: 0, personalBest: false, trickyWords: [], stumbles: [], date: new Date() })}
+          cardFilename={cardFilename(title, new Date())}
+          accent={prefs.accent}
         />
       )}
     </main>

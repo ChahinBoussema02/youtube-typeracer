@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { stumbleChips, type BigramInsights } from '../lib/bigrams';
 import { summarize } from '../lib/stats';
+import type { CardData } from '../lib/statsCard';
+import { canCopyImage, canvasToPng, copyPng, downloadBlob, renderCard } from '../lib/statsCardCanvas';
+import type { AccentId } from '../lib/theme';
 import type { StreakState } from '../lib/streaks';
 import type { TrickyWord } from '../lib/words';
 import type { SegmentResult } from '../types';
@@ -23,6 +26,10 @@ interface Props {
   onDrill?: () => void;
   summaryText: string;
   summaryFilename: string;
+  /** Display-ready facts for the PNG stats card, and how to draw it. */
+  card: CardData;
+  cardFilename: string;
+  accent: AccentId;
 }
 
 export function StatsModal({
@@ -39,6 +46,9 @@ export function StatsModal({
   onDrill,
   summaryText,
   summaryFilename,
+  card,
+  cardFilename,
+  accent,
 }: Props) {
   const s = useMemo(() => summarize(results), [results]);
   const typed = useMemo(() => results.filter((r) => !r.skipped), [results]);
@@ -64,6 +74,45 @@ export function StatsModal({
     a.download = summaryFilename;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  // ── PNG stats card ──
+  const [cardState, setCardState] = useState<{ kind: 'idle' | 'working' | 'saved' | 'copied' | 'failed'; message?: string }>({ kind: 'idle' });
+  const [preview, setPreview] = useState<string | null>(null);
+  const copyImage = useMemo(() => canCopyImage(), []);
+  const cardTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(cardTimer.current), []);
+  useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
+  const png = () => renderCard(card, accent).then(canvasToPng);
+  const settle = (kind: 'saved' | 'copied' | 'failed', message?: string) => {
+    setCardState({ kind, message });
+    window.clearTimeout(cardTimer.current);
+    cardTimer.current = window.setTimeout(() => setCardState({ kind: 'idle' }), kind === 'failed' ? 4000 : 2200);
+  };
+  const downloadCard = async () => {
+    setCardState({ kind: 'working' });
+    try {
+      downloadBlob(await png(), cardFilename);
+      settle('saved');
+    } catch (e) {
+      settle('failed', e instanceof Error ? e.message : 'Could not create the image.');
+    }
+  };
+  const copyCard = async () => {
+    setCardState({ kind: 'working' });
+    try {
+      await copyPng(png()); // the promise goes straight into the clipboard write (Safari)
+      settle('copied');
+    } catch {
+      settle('failed', 'Copying images was blocked — use Download instead.');
+    }
+  };
+  const togglePreview = async () => {
+    if (preview) return setPreview(null);
+    try {
+      setPreview(URL.createObjectURL(await png()));
+    } catch (e) {
+      settle('failed', e instanceof Error ? e.message : 'Could not create the image.');
+    }
   };
   const dialogRef = useRef<HTMLDivElement>(null);
 
@@ -202,7 +251,52 @@ export function StatsModal({
           </div>
         )}
 
-        <div className="mt-7 flex flex-wrap items-center gap-3">
+        <div className="mt-6 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="mr-1 text-xs uppercase tracking-[0.15em] text-sub">stats card</span>
+            <button type="button" onClick={() => void togglePreview()} aria-expanded={Boolean(preview)} className="rounded-lg px-3 py-1.5 text-sub-alt hover:bg-surface-2 hover:text-text">
+              {preview ? 'Hide preview' : 'Preview'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadCard()}
+              disabled={cardState.kind === 'working'}
+              className="rounded-lg border border-line px-3 py-1.5 text-text hover:bg-surface-2 disabled:opacity-50"
+            >
+              Download card (PNG)
+            </button>
+            {copyImage && (
+              <button
+                type="button"
+                onClick={() => void copyCard()}
+                disabled={cardState.kind === 'working'}
+                className="rounded-lg px-3 py-1.5 text-sub-alt hover:bg-surface-2 hover:text-text disabled:opacity-50"
+              >
+                Copy image
+              </button>
+            )}
+            <span className={`text-xs ${cardState.kind === 'failed' ? 'text-error' : 'text-correct'}`} aria-live="polite">
+              {cardState.kind === 'working'
+                ? 'Drawing…'
+                : cardState.kind === 'saved'
+                  ? 'Saved ✓'
+                  : cardState.kind === 'copied'
+                    ? 'Image copied ✓'
+                    : cardState.kind === 'failed'
+                      ? cardState.message
+                      : ''}
+            </span>
+          </div>
+          {preview && (
+            <img
+              src={preview}
+              alt={`Stats card: ${card.wpm} wpm, ${card.accuracy} accuracy on ${card.title}`}
+              className="mt-3 w-full animate-fade-in rounded-lg border border-line"
+            />
+          )}
+        </div>
+
+        <div className="mt-6 flex flex-wrap items-center gap-3">
           <button type="button" onClick={onRestart} className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-bg hover:bg-accent-dim">
             Practice again
           </button>
@@ -213,7 +307,7 @@ export function StatsModal({
             {copied === 'copied' ? 'Copied ✓' : copied === 'failed' ? 'Copy failed' : 'Copy summary'}
           </button>
           <button type="button" onClick={downloadSummary} className="rounded-lg px-3 py-2 text-sm text-sub-alt hover:bg-surface-2 hover:text-text">
-            Download
+            Download .txt
           </button>
           <span className="ml-auto hidden items-center gap-1.5 text-xs text-sub sm:flex">
             <Kbd>enter</Kbd> again · <Kbd>esc</Kbd> close

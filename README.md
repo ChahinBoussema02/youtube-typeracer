@@ -16,6 +16,9 @@ on from exactly where it stopped.
 - **Game feel**: synthesised switch sounds, streaks, a ghost of your best run, speed runs,
   no-backspace mode, precision sprints and a shadowing (speak-along) loop.
 - **Insights**: tricky words and slow or mistyped letter pairs, with a one-click slowed-down drill.
+- **Share a challenge**: one link carries the video, language, pace, mode and challenges, so a
+  friend gets exactly the same run.
+- **Stats card**: download (or copy) a crisp PNG of your run in your accent colour.
 - **Pick up where you left off** across sittings; **paste your own captions** when YouTube has none.
 - Optional **Google sign-in** for personal feeds (For you, Subscriptions, Liked, Trending).
 
@@ -120,6 +123,17 @@ Other toggles in the control bar:
   or starts the next sprint after a clear).
 - **Accent** — Amber (default), Mint, Cyan, Rose. Applies app-wide.
 
+**Share challenge.** The *share challenge* link in the header copies a link such as
+`/watch/arj7oStGLkU?lang=en&pace=paragraph&mode=blanks&blankStrategy=content&noBackspace=1&…&playbackRate=0.75`.
+It carries `t`, `lang`, `pace` (`sentence` · `few` · `paragraph`), `mode` (`text` · `blanks` · `dictation`),
+`blankStrategy`, `noBackspace`, `speedRun`, `shadow`, `sprintCount`, `sprintErrors`, `stopOnError`,
+`punctuation`, `caseSensitive`, `accents` and `playbackRate`. Opening one layers the preset over your own
+settings for that page only: a 🎯 banner shows it, with **keep as my settings** (save it as your
+defaults) or **clear** (back to yours). It starts a fresh attempt rather than resuming your saved run.
+Every parameter is checked against a fixed set of values (`client/src/lib/challengeLink.ts`). Anything
+malformed is ignored, and links are always built from the app's own origin. If the clipboard is
+blocked, the link is shown to copy by hand.
+
 **Continue where you left off.** Leave a video halfway and nothing is lost: progress is saved after
 every finished or skipped sentence (per video and caption language). The home page lists unfinished
 videos with a progress bar; opening one shows **Resume at 43/170** (Enter) or *start over*. The final
@@ -134,7 +148,14 @@ typed without a single wrong key, carried across sentences), with milestone call
 for a new personal best on the video, **tricky words** — words you mistyped or paused on
 (well above your own key rhythm) — and **key stumbles**: letter pairs (bigrams like *th*, *qu*) that
 are consistently slower than your median key-to-key time or that you mistype. **Drill these · 0.8x**
-replays just the sentences where those words and pairs actually tripped you up (up to 15), slowed down. **Copy summary / Download** gives a plain-text run card to share.
+replays just the sentences where those words and pairs actually tripped you up (up to 15), slowed down. **Copy summary / Download .txt** gives a plain-text run card to share.
+
+**Stats card.** *Download card (PNG)* draws a 2400×1260 dark card with your accent colour on a
+`<canvas>`, entirely in the browser: no images, no uploads. It shows the video title, language, mode and
+pace tags, WPM, accuracy, raw WPM, best streaks, errors, time, personal-best and speed-run badges, and
+your top tricky words and key stumbles. *Preview* shows it in the results; *Copy image* puts it on the
+clipboard where the browser supports image copying. The layout is pure (`client/src/lib/statsCard.ts`
+turns a run into draw operations); `statsCardCanvas.ts` only paints and exports them.
 
 **No captions? Paste your own.** If YouTube's captions are missing or blocked, the workspace offers a
 box to paste (or upload) a transcript — `.srt`, `.vtt` or plain text. It goes through the same
@@ -158,7 +179,7 @@ in localStorage. `?t=90` on a `/watch/:id` URL starts at that timestamp.
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | API (tsx watch) + Vite dev server with `/api` proxy |
-| `npm test` | Vitest: transcript segmentation & caption parsing, feeds, caption languages, typing math, URL parsing, passages & playback continuation, Smart Blanks, sprints, bigrams, streaks, ghosts, progress, sound policy/engine, run summary |
+| `npm test` | Vitest: transcript segmentation & caption parsing, feeds, caption languages, typing math, URL parsing, passages & playback continuation, challenge links, stats card layout, Smart Blanks, sprints, bigrams, streaks, ghosts, progress, sound policy/engine, run summary |
 | `npm run typecheck` | `tsc --noEmit` for both packages |
 | `npm run build` | Compile server to `server/dist`, bundle client to `client/dist` |
 | `npm start` | Production server — serves the API **and** `client/dist` on one origin |
@@ -196,7 +217,8 @@ Google Cloud). The server listens on `API_PORT`, or `PORT` when the host injects
   `AudioContext` with a duck gain and a master gain. Muted or fully ducked effects aren't synthesised at all.
 - **Game state** (`client/src/lib/`: `streaks.ts`, `ghost.ts`, `challenges.ts`, `sprint.ts`,
   `blanks.ts`, `bigrams.ts`, `progress.ts`, `runSummary.ts`): pure, unit-tested functions; the
-  practice page just folds each sentence result through them. Server routes validate input with Zod.
+  practice page just folds each sentence result through them. Server routes validate input with Zod;
+  `challengeLink.ts` does the same for URL parameters, and `statsCard.ts` lays out the PNG card.
 
 ## Project structure
 

@@ -1,5 +1,10 @@
 const ID = /^[A-Za-z0-9_-]{11}$/;
 
+/** A bare 11-character YouTube video id. */
+export function isVideoId(v: unknown): v is string {
+  return typeof v === 'string' && ID.test(v);
+}
+
 /** Extract an 11-char video id from any common YouTube URL shape (or a bare id). */
 export function parseVideoId(input: string): string | null {
   const raw = input.trim();

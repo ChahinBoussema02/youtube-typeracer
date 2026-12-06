@@ -2,6 +2,7 @@ import type { SyncPhase } from '../hooks/useVideoSync';
 import type { DisplayMode, PracticeSettings } from '../types';
 import { BLANK_STRATEGIES, type BlankStrategy } from '../lib/blanks';
 import { PASSAGE_LENGTHS, type PassageLength } from '../lib/passages';
+import { PLAYBACK_RATES } from '../lib/challengeLink';
 import { ALT_KEY } from '../lib/platform';
 import { Kbd } from './Kbd';
 
@@ -26,7 +27,7 @@ interface Props {
   passageLocked?: boolean;
 }
 
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5];
+const SPEEDS = PLAYBACK_RATES;
 
 const MODES: { id: DisplayMode; label: string; hint: string }[] = [
   { id: 'visible', label: 'text', hint: 'Show the whole sentence' },
